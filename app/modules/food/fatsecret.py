@@ -37,7 +37,9 @@ def search_food_sync(query: str, limit: int = 5) -> list[dict]:
         "method": "foods.search",
         "format": "json",
         "search_expression": query,
-        "max_results": limit
+        "max_results": limit,
+        "region": "mx",      # <--- ¡FIX CLAVE!: Fuerza la base de datos a español (Latinoamérica)
+        "language": "es"     # <--- Asegura que los textos e interfaces vengan en español
     }
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -89,6 +91,7 @@ def parse_nutrition_from_fatsecret(food_data: dict) -> Optional[NutritionDetail]
 
 def parse_nutrition_per_100g(food_data: dict) -> Optional[NutritionDetail]:
     try:
+        # Extraemos la porción (serving) de la respuesta detallada de FatSecret
         servings = food_data.get("food", {}).get("servings", {}).get("serving", [])
         if isinstance(servings, dict):
             servings = [servings]
@@ -96,25 +99,41 @@ def parse_nutrition_per_100g(food_data: dict) -> Optional[NutritionDetail]:
         if not servings:
             return None
 
+        # Tomamos la primera porción disponible como base
         serving = servings[0]
-        metric_serving = serving.get("metric_serving_amount", None)
-        serving_desc = serving.get("serving_description", "")
+        
+        # Intentamos obtener la cantidad en gramos/mililitros de la porción
+        metric_serving = serving.get("metric_serving_amount")
+        metric_unit = serving.get("metric_serving_unit", "g")
 
+        # Determinamos el multiplicador para llevar el cálculo estrictamente a 100g
         multiplier = 1.0
-        if metric_serving:
+        if metric_serving and metric_unit in ["g", "ml"]:
             metric_serving = float(metric_serving)
             if metric_serving > 0:
                 multiplier = 100.0 / metric_serving
-        elif "100g" in serving_desc or "100 ml" in serving_desc:
-            multiplier = 1.0
+        else:
+            serving_desc = serving.get("serving_description", "").lower()
+            if "100g" in serving_desc or "100 ml" in serving_desc:
+                multiplier = 1.0
+
+        # NOTA: FatSecret en 'food.get.v4' guarda los nutrientes como strings
+        # y sus llaves exactas son 'calories', 'protein', 'carbohydrate' y 'fat'.
+        raw_calories = serving.get("calories", 0)
+        raw_protein = serving.get("protein", 0)
+        raw_carbs = serving.get("carbohydrate", 0)
+        raw_fat = serving.get("fat", 0)
+        raw_fiber = serving.get("fiber", 0)
+        raw_sodium = serving.get("sodium", 0)
 
         return NutritionDetail(
-            calories=float(serving.get("calories", 0)) * multiplier,
-            protein_g=float(serving.get("protein", 0)) * multiplier,
-            carbs_g=float(serving.get("carbohydrate", 0)) * multiplier,
-            fat_g=float(serving.get("fat", 0)) * multiplier,
-            fiber_g=float(serving.get("fiber", 0)) * multiplier,
-            sodium_mg=float(serving.get("sodium", 0)) * multiplier
+            calories=float(raw_calories) * multiplier,
+            protein_g=float(raw_protein) * multiplier,
+            carbs_g=float(raw_carbs) * multiplier,
+            fat_g=float(raw_fat) * multiplier,
+            fiber_g=float(raw_fiber) * multiplier if raw_fiber else 0.0,
+            sodium_mg=float(raw_sodium) * multiplier if raw_sodium else 0.0
         )
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, ValueError, TypeError) as e:
+        print(f"--- [DEBUG] Error parseando nutrientes por 100g: {e} ---")
         return None

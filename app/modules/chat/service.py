@@ -1,12 +1,11 @@
-import json
-import httpx
 from datetime import date
 from sqlalchemy.orm import Session
+from google import genai
+from google.genai import types
+
 from app.models.user import User
 from app.models.daily_summary import DailySummary
 from app.core.config import settings
-
-GEMINI_TEXT_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
 
 def build_system_prompt(user: User, summary: DailySummary) -> str:
     goals = f"""
@@ -36,6 +35,7 @@ IMPORTANTE: Esta herramienta es solo informativa y no reemplaza el consejo médi
 
 Responde de manera concisa, útil y en español. Si te preguntan por datos que no tienes (como comidas de días anteriores), indícalo amablemente."""
 
+
 def get_chat_response(db: Session, user_id: str, message: str) -> dict:
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -49,45 +49,30 @@ def get_chat_response(db: Session, user_id: str, message: str) -> dict:
 
     system_prompt = build_system_prompt(user, summary)
 
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": system_prompt}]
-            },
-            {
-                "role": "model",
-                "parts": [{"text": "Entendido. Estoy listo para ayudar con consejos nutricionales basados en los datos del usuario."}]
-            },
-            {
-                "role": "user",
-                "parts": [{"text": message}]
-            }
-        ],
-        "generation_config": {
-            "temperature": 0.7,
-            "max_output_tokens": 1024
-        }
-    }
-
     try:
-        response = httpx.post(
-            f"{GEMINI_TEXT_URL}?key={settings.GEMINI_API_KEY}",
-            json=payload,
-            timeout=30
+        # 1. Inicializamos el cliente oficial (igual que hiciste en la imagen)
+        client = genai.Client(api_key=settings.GEMINI_API_KEY)
+
+        # 2. Configuramos los parámetros del modelo usando types.GenerateContentConfig
+        # Nota: El SDK maneja el system_instruction de manera nativa en la config.
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=0.7,
+            max_output_tokens=1024,
         )
 
-        if response.status_code != 200:
-            return {
-                "reply": "Lo siento, hubo un error al procesar tu mensaje. Intenta de nuevo.",
-                "context_used": None
-            }
+        # 3. Realizamos la llamada limpia usando 'gemini-2.5-flash'
+        response = client.models.generate_content(
+            model='gemini-2.5-flash',
+            contents=message,
+            config=config
+        )
 
-        result = response.json()
-        reply_text = result["candidates"][0]["content"]["parts"][0]["text"]
-
+        # 4. Extraemos el texto de la respuesta directamente
+        reply_text = response.text
         context_used = f"daily_summary_{today}" if summary else None
 
+        # Mantenemos tu regla del Disclaimer automático si no cumplió metas
         if summary and not summary.goal_met:
             reply_text += "\n\n💡 *Recuerda: Esta información es solo orientativa. Consulta a un profesional de la salud para planes personalizados.*"
 
@@ -96,7 +81,8 @@ def get_chat_response(db: Session, user_id: str, message: str) -> dict:
             "context_used": context_used
         }
 
-    except Exception:
+    except Exception as e:
+        print(f"Error en la integración oficial de Gemini Chat: {e}")
         return {
             "reply": "Lo siento, no pude procesar tu consulta en este momento. Por favor intenta más tarde.",
             "context_used": None

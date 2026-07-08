@@ -27,11 +27,19 @@ def search_food_items(db: Session, query: str, limit: int = 5) -> list[dict]:
         })
 
     if len(results) < limit:
-        fatsecret_results = fatsecret.search_food_sync(query, limit=limit - len(results))
+        print(f"\n--- [DEBUG] Buscando en FatSecret para la query: '{query}' ---")
+        
+        try:
+            fatsecret_results = fatsecret.search_food_sync(query, limit=limit - len(results))
+            print(f"--- [DEBUG] Resultados crudos de FatSecret: {fatsecret_results} ---")
+        except Exception as e:
+            print(f"--- [DEBUG] ERROR al llamar a search_food_sync: {e} ---")
+            fatsecret_results = []
 
         for fs_item in fatsecret_results:
             fs_id = fs_item.get("food_id", fs_item.get("food_name", ""))
             fs_name = fs_item.get("food_name", "")
+            print(f"--- [DEBUG] Procesando ítem de FatSecret: {fs_name} (ID: {fs_id}) ---")
 
             exists = db.query(FoodItem).filter(
                 FoodItem.source_id == str(fs_id),
@@ -44,24 +52,33 @@ def search_food_items(db: Session, query: str, limit: int = 5) -> list[dict]:
                 if food_detail:
                     nutrition = fatsecret.parse_nutrition_per_100g(food_detail)
 
+                # Control de Calidad: Si no tiene calorías reales, lo saltamos de inmediato
+                if not nutrition or nutrition.calories <= 0:
+                    print(f"--- [DEBUG] Saltando '{fs_name}' porque no tiene información nutricional real (0.0 kcal) ---")
+                    continue
+
+                # Instanciamos el objeto con los datos reales validados
                 food_item = FoodItem(
                     name=fs_name,
                     brand=fs_item.get("brand_name"),
                     source="fatsecret",
                     source_id=str(fs_id),
-                    cal_per_100g=nutrition.calories if nutrition else 0,
-                    prot_per_100g=nutrition.protein_g if nutrition else 0,
-                    carbs_per_100g=nutrition.carbs_g if nutrition else 0,
-                    fat_per_100g=nutrition.fat_g if nutrition else 0,
-                    fiber_per_100g=nutrition.fiber_g if nutrition else 0,
-                    sodium_per_100g=nutrition.sodium_mg if nutrition else 0,
+                    cal_per_100g=nutrition.calories,
+                    prot_per_100g=nutrition.protein_g,
+                    carbs_per_100g=nutrition.carbs_g,
+                    fat_per_100g=nutrition.fat_g,
+                    fiber_per_100g=nutrition.fiber_g if nutrition.fiber_g else 0.0,
+                    sodium_per_100g=nutrition.sodium_mg if nutrition.sodium_mg else 0.0,
                     is_custom=False
                 )
+                
                 db.add(food_item)
                 db.commit()
                 db.refresh(food_item)
+                print(f"--- [DEBUG] ¡Guardado con éxito en DB local con ID: {food_item.id}! ---")
                 exists = food_item
 
+            # Agregamos a los resultados solo si existe y tiene calorías válidas
             if exists and len(results) < limit:
                 results.append({
                     "food_item_id": exists.id,
@@ -133,7 +150,7 @@ def analyze_food_image(db: Session, user_id: str, request: AnalyzeRequest) -> Fo
             analysis = FoodAnalysis(
                 user_id=user_id,
                 image_url=None,
-                ai_model="gemini-1.5-flash",
+                ai_model="gemini-2.5-flash",
                 detected_foods=str(gemini_result.ingredients),
                 confidence=gemini_result.confidence_score,
                 processing_ms=processing_ms
@@ -156,7 +173,7 @@ def analyze_food_image(db: Session, user_id: str, request: AnalyzeRequest) -> Fo
             analysis = FoodAnalysis(
                 user_id=user_id,
                 image_url=None,
-                ai_model="gemini-1.5-flash",
+                ai_model="gemini-2.5-flash",
                 detected_foods="",
                 confidence=0.0,
                 processing_ms=processing_ms
@@ -193,7 +210,7 @@ def analyze_food_image(db: Session, user_id: str, request: AnalyzeRequest) -> Fo
     analysis = FoodAnalysis(
         user_id=user_id,
         image_url=None,
-        ai_model="gemini-1.5-flash",
+        ai_model="gemini-2.5-flash",
         detected_foods=str(detected_foods),
         confidence=gemini_result.confidence_score,
         processing_ms=processing_ms

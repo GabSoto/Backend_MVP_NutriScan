@@ -47,7 +47,7 @@ def get_today_summary(
 @router.get("/history", response_model=MealHistoryResponse)
 def get_history(
     from_date: date = Query(..., alias="from"),
-    to_date: date = Query(...),
+    to_date: date = Query(..., alias="to"),  # 👈 Agrégale el alias aquí
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
